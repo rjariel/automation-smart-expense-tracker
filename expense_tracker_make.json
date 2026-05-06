@@ -1,0 +1,224 @@
+{
+  "name": "Smart Expense Tracker from Screenshots [Make.com]",
+  "description": "Automatically extract, categorize, and track expenses from receipt screenshots",
+  "version": 2,
+  "modules": [
+    {
+      "id": 1,
+      "app": "google_drive",
+      "operation": "watch_files",
+      "note": "Trigger when new file added to folder",
+      "settings": {
+        "folder_id": "{{ env.GOOGLE_DRIVE_FOLDER_ID }}",
+        "file_types": ["image/jpeg", "image/png"],
+        "limit": 1,
+        "polling_interval": 5
+      },
+      "output": {
+        "id": "File ID",
+        "name": "File name",
+        "created_time": "Upload timestamp",
+        "web_view_link": "Link to receipt",
+        "mime_type": "File type"
+      }
+    },
+    {
+      "id": 2,
+      "app": "google_drive",
+      "operation": "download_file",
+      "note": "Get binary image data",
+      "settings": {
+        "file_id": "{{ 1.id }}"
+      },
+      "input_map": {
+        "file_id": "1.id"
+      }
+    },
+    {
+      "id": 3,
+      "app": "http",
+      "operation": "make_a_request",
+      "note": "Send to Mindee OCR API",
+      "settings": {
+        "url": "https://api.mindee.com/v1/products/expense_receipts/v5/predict",
+        "method": "POST",
+        "headers": {
+          "Authorization": "Token {{ env.MINDEE_API_KEY }}"
+        },
+        "type": "multipart",
+        "data": {
+          "document": {
+            "type": "file",
+            "data": "{{ 2.data }}"
+          }
+        }
+      },
+      "parse_response": true
+    },
+    {
+      "id": 4,
+      "app": "openai",
+      "operation": "create_message",
+      "note": "Categorize with Claude via OpenAI API (or direct Anthropic)",
+      "settings": {
+        "model": "claude-3-5-sonnet-20241022",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Analyze this receipt OCR data and return ONLY valid JSON (no markdown, no extra text):\n{\n  \"category\": \"Food|Transport|Shopping|Entertainment|Utilities|Healthcare|Education|Other\",\n  \"description\": \"brief description\",\n  \"confidence\": \"high|medium|low\",\n  \"notes\": \"tax-deductible or other notes\"\n}\n\nReceipt data:\n{{ JSON.stringify(3.document.inference.pages[0].prediction) }}"
+          }
+        ],
+        "temperature": 0.3
+      },
+      "input_map": {
+        "receipt_data": "3.document.inference.pages[0].prediction"
+      }
+    },
+    {
+      "id": 5,
+      "app": "json",
+      "operation": "parse_json",
+      "note": "Extract category and metadata from AI response",
+      "settings": {
+        "json": "{{ 4.choices[0].message.content }}"
+      }
+    },
+    {
+      "id": 6,
+      "app": "google_sheets",
+      "operation": "add_a_row",
+      "note": "Log expense to tracking sheet",
+      "settings": {
+        "spreadsheet_id": "{{ env.GOOGLE_SHEETS_ID }}",
+        "sheet_name": "Expenses",
+        "values": {
+          "Upload Date": "{{ now | date('YYYY-MM-DD HH:mm:ss') }}",
+          "Transaction Date": "{{ 3.document.inference.pages[0].prediction.date.value }}",
+          "Merchant": "{{ 3.document.inference.pages[0].prediction.supplier_name.value }}",
+          "Amount": "{{ 3.document.inference.pages[0].prediction.total_amount.value }}",
+          "Category": "{{ 5.category }}",
+          "Description": "{{ 5.description }}",
+          "Confidence": "{{ 5.confidence }}",
+          "Receipt Link": "{{ 1.web_view_link }}"
+        }
+      }
+    },
+    {
+      "id": 7,
+      "app": "telegram",
+      "operation": "send_text_message",
+      "note": "Instant notification",
+      "settings": {
+        "chat_id": "{{ env.TELEGRAM_CHAT_ID }}",
+        "text": "💰 Expense Tracked!\n\n📍 Merchant: {{ 3.document.inference.pages[0].prediction.supplier_name.value }}\n💵 Amount: ${{ 3.document.inference.pages[0].prediction.total_amount.value }}\n🏷️ Category: {{ 5.category }}\n📝 Description: {{ 5.description }}\n⭐ Confidence: {{ 5.confidence }}\n\n🔗 Receipt: {{ 1.web_view_link }}"
+      }
+    },
+    {
+      "id": 8,
+      "app": "schedule",
+      "operation": "trigger",
+      "note": "Weekly summary (Monday 9 AM)",
+      "settings": {
+        "frequency": "weekly",
+        "day_of_week": "monday",
+        "hour": 9,
+        "minute": 0,
+        "timezone": "UTC"
+      }
+    },
+    {
+      "id": 9,
+      "app": "google_sheets",
+      "operation": "get_rows",
+      "note": "Fetch last 7 days of expenses",
+      "settings": {
+        "spreadsheet_id": "{{ env.GOOGLE_SHEETS_ID }}",
+        "sheet_name": "Expenses",
+        "limit": 100,
+        "order_by": "Upload Date",
+        "filter": "Upload Date >= today - 7 days"
+      }
+    },
+    {
+      "id": 10,
+      "app": "openai",
+      "operation": "create_message",
+      "note": "Generate spending insights",
+      "settings": {
+        "model": "claude-3-5-sonnet-20241022",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Generate a concise weekly spending summary with insights. Format as readable text (not markdown).\n\nInclude:\n1. Total spent this week\n2. Top 3 spending categories\n3. Highest single transaction\n4. 1-2 spending insights/trends\n5. One actionable recommendation\n\nExpense data:\n{{ JSON.stringify(9.rows) }}"
+          }
+        ]
+      }
+    },
+    {
+      "id": 11,
+      "app": "telegram",
+      "operation": "send_text_message",
+      "note": "Send weekly summary",
+      "settings": {
+        "chat_id": "{{ env.TELEGRAM_CHAT_ID }}",
+        "text": "📊 Weekly Spending Summary\n\n{{ 10.choices[0].message.content }}"
+      }
+    }
+  ],
+  "flows": [
+    {
+      "name": "Real-time receipt processing",
+      "trigger": 1,
+      "steps": [2, 3, 4, 5, 6, 7]
+    },
+    {
+      "name": "Weekly summary generation",
+      "trigger": 8,
+      "steps": [9, 10, 11]
+    }
+  ],
+  "environment_variables": {
+    "GOOGLE_DRIVE_FOLDER_ID": {
+      "description": "Google Drive folder ID where receipts are uploaded",
+      "required": true
+    },
+    "GOOGLE_SHEETS_ID": {
+      "description": "Google Sheets ID for expense tracking",
+      "required": true
+    },
+    "MINDEE_API_KEY": {
+      "description": "Mindee API key for OCR",
+      "required": true
+    },
+    "TELEGRAM_CHAT_ID": {
+      "description": "Your Telegram chat ID for notifications",
+      "required": true
+    },
+    "ANTHROPIC_API_KEY": {
+      "description": "Anthropic API key for Claude (if using direct API)",
+      "required": true
+    }
+  },
+  "integrations_required": [
+    {
+      "app": "google_drive",
+      "auth_type": "OAuth2"
+    },
+    {
+      "app": "google_sheets",
+      "auth_type": "OAuth2"
+    },
+    {
+      "app": "telegram",
+      "auth_type": "API Key"
+    },
+    {
+      "app": "http",
+      "auth_type": "None (headers)"
+    },
+    {
+      "app": "openai",
+      "auth_type": "API Key"
+    }
+  ]
+}

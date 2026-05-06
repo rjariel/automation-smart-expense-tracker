@@ -1,0 +1,331 @@
+{
+  "name": "Smart Expense Tracker from Screenshots",
+  "nodes": [
+    {
+      "parameters": {
+        "path": "expense-receipts",
+        "watch": true
+      },
+      "name": "Google Drive Trigger",
+      "type": "n8n-nodes-base.googleDriveTrigger",
+      "typeVersion": 1,
+      "position": [
+        250,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "fileId": "={{ $node[\"Google Drive Trigger\"].json.id }}",
+        "options": {}
+      },
+      "name": "Download File",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        450,
+        300
+      ],
+      "credentials": {
+        "googleApi": "google_drive_cred"
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.mindee.com/v1/products/expense_receipts/v5/predict",
+        "authentication": "predefinedCredentialType",
+        "credentialType": "httpHeaderAuth",
+        "specifyHeaders": "json",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Token {{ $env.MINDEE_API_KEY }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "bodyType": "form-data",
+        "formData": {
+          "parameters": [
+            {
+              "name": "document",
+              "type": "file",
+              "fileContent": "={{ $node[\"Download File\"].binary.data }}"
+            }
+          ]
+        }
+      },
+      "name": "Extract Receipt Data (Mindee OCR)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        650,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "model": "claude-3-5-sonnet-20241022",
+        "messages": {
+          "values": [
+            {
+              "content": "Analyze this receipt data and categorize the expense. Return ONLY a JSON object with these fields:\n{\n  \"category\": \"one of: Food, Transport, Shopping, Entertainment, Utilities, Healthcare, Education, Other\",\n  \"description\": \"brief description of purchase\",\n  \"confidence\": \"high, medium, or low\",\n  \"notes\": \"any special notes (e.g., tax-deductible)\"\n}\n\nReceipt data:\n{{ JSON.stringify($node[\"Extract Receipt Data (Mindee OCR)\"].json) }}",
+              "role": "user"
+            }
+          ]
+        }
+      },
+      "name": "Categorize with Claude AI",
+      "type": "n8n-nodes-base.anthropic",
+      "typeVersion": 1,
+      "position": [
+        850,
+        300
+      ],
+      "credentials": {
+        "anthropicApi": "anthropic_api_cred"
+      }
+    },
+    {
+      "parameters": {
+        "expression": "{{ JSON.parse($node[\"Categorize with Claude AI\"].json.content[0].text) }}"
+      },
+      "name": "Parse AI Response",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 1,
+      "position": [
+        1050,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "spreadsheetId": "{{ $env.GOOGLE_SHEETS_ID }}",
+        "range": "Expenses!A:H",
+        "values": "=[\n  [\n    \"{{ $node[\\\"Google Drive Trigger\\\"].json.createdTime }}\",\n    \"{{ $node[\\\"Extract Receipt Data (Mindee OCR)\\\"].json.document.inference.pages[0].prediction.date.value }}\",\n    \"{{ $node[\\\"Extract Receipt Data (Mindee OCR)\\\"].json.document.inference.pages[0].prediction.supplier_name.value }}\",\n    {{ $node[\"Extract Receipt Data (Mindee OCR)\"].json.document.inference.pages[0].prediction.total_amount.value }},\n    \"{{ $node[\\\"Parse AI Response\\\"].json.category }}\",\n    \"{{ $node[\\\"Parse AI Response\\\"].json.description }}\",\n    \"{{ $node[\\\"Parse AI Response\\\"].json.confidence }}\",\n    \"{{ $node[\\\"Google Drive Trigger\\\"].json.webViewLink }}\"\n  ]\n]"
+      },
+      "name": "Log to Google Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 2,
+      "position": [
+        1250,
+        300
+      ],
+      "credentials": {
+        "googleApi": "google_sheets_cred"
+      }
+    },
+    {
+      "parameters": {
+        "spreadsheetId": "{{ $env.GOOGLE_SHEETS_ID }}",
+        "range": "Summary!A1:D5",
+        "firstRowAsHeaders": true
+      },
+      "name": "Read Current Month Summary",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 2,
+      "position": [
+        1250,
+        450
+      ],
+      "credentials": {
+        "googleApi": "google_sheets_cred"
+      }
+    },
+    {
+      "parameters": {
+        "chatId": "{{ $env.TELEGRAM_CHAT_ID }}",
+        "text": "💰 Expense Tracked!\n\n📍 Merchant: {{ $node[\"Extract Receipt Data (Mindee OCR)\"].json.document.inference.pages[0].prediction.supplier_name.value }}\n💵 Amount: ${{ $node[\"Extract Receipt Data (Mindee OCR)\"].json.document.inference.pages[0].prediction.total_amount.value }}\n🏷️ Category: {{ $node[\"Parse AI Response\"].json.category }}\n📝 Description: {{ $node[\"Parse AI Response\"].json.description }}\n\nReceipt: {{ $node[\"Google Drive Trigger\"].json.webViewLink }}"
+      },
+      "name": "Send Telegram Notification",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1,
+      "position": [
+        1250,
+        550
+      ],
+      "credentials": {
+        "telegramApi": "telegram_cred"
+      }
+    },
+    {
+      "parameters": {
+        "triggerOn": "everyWeek",
+        "triggerAtDayOfWeek": "monday",
+        "triggerAtHour": 9,
+        "triggerAtMinute": 0
+      },
+      "name": "Weekly Summary Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1,
+      "position": [
+        250,
+        650
+      ]
+    },
+    {
+      "parameters": {
+        "spreadsheetId": "{{ $env.GOOGLE_SHEETS_ID }}",
+        "range": "Expenses!A:E",
+        "firstRowAsHeaders": true
+      },
+      "name": "Get Weekly Expenses",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 2,
+      "position": [
+        450,
+        650
+      ],
+      "credentials": {
+        "googleApi": "google_sheets_cred"
+      }
+    },
+    {
+      "parameters": {
+        "model": "claude-3-5-sonnet-20241022",
+        "messages": {
+          "values": [
+            {
+              "content": "Generate a weekly spending summary with insights. Format as markdown. Include:\n1. Total spent this week\n2. Top spending categories\n3. Highest transaction\n4. Spending trends/insights\n\nExpense data:\n{{ JSON.stringify($node[\"Get Weekly Expenses\"].json) }}",
+              "role": "user"
+            }
+          ]
+        }
+      },
+      "name": "Generate Weekly Summary",
+      "type": "n8n-nodes-base.anthropic",
+      "typeVersion": 1,
+      "position": [
+        650,
+        650
+      ],
+      "credentials": {
+        "anthropicApi": "anthropic_api_cred"
+      }
+    },
+    {
+      "parameters": {
+        "chatId": "{{ $env.TELEGRAM_CHAT_ID }}",
+        "text": "📊 Weekly Spending Summary\n\n{{ $node[\"Generate Weekly Summary\"].json.content[0].text }}"
+      },
+      "name": "Send Weekly Summary to Telegram",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1,
+      "position": [
+        850,
+        650
+      ],
+      "credentials": {
+        "telegramApi": "telegram_cred"
+      }
+    }
+  ],
+  "connections": {
+    "Google Drive Trigger": {
+      "main": [
+        [
+          {
+            "node": "Download File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download File": {
+      "main": [
+        [
+          {
+            "node": "Extract Receipt Data (Mindee OCR)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Receipt Data (Mindee OCR)": {
+      "main": [
+        [
+          {
+            "node": "Categorize with Claude AI",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Categorize with Claude AI": {
+      "main": [
+        [
+          {
+            "node": "Parse AI Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse AI Response": {
+      "main": [
+        [
+          {
+            "node": "Log to Google Sheets",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Send Telegram Notification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log to Google Sheets": {
+      "main": [
+        [
+          {
+            "node": "Read Current Month Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Weekly Summary Trigger": {
+      "main": [
+        [
+          {
+            "node": "Get Weekly Expenses",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Weekly Expenses": {
+      "main": [
+        [
+          {
+            "node": "Generate Weekly Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Weekly Summary": {
+      "main": [
+        [
+          {
+            "node": "Send Weekly Summary to Telegram",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}
